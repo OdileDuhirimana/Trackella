@@ -1,0 +1,40 @@
+{
+  "name": "trackella",
+  "version": "0.2.0",
+  "description": "Trackella – Smart Expense Tracker (Express backend with file-based storage)",
+  "main": "src/app.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "NODE_ENV=development nodemon src/app.js",
+    "test": "node tests/smoke-test.js",
+    "test:e2e": "node tests/smoke-test.js",
+    "test:simple": "node tests/simple-test.js",
+    "test:swagger": "node tests/swagger-access-test.js",
+    "check:syntax": "node --check src/app.js && node --check src/controllers/insightsController.js && node --check src/controllers/goalsController.js && node --check src/controllers/recurringController.js && node --check src/controllers/exportsController.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "body-parser": "^1.20.3",
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.1.5",
+    "express-validator": "^7.0.1",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "morgan": "^1.10.0",
+    "mysql2": "^3.6.5",
+    "sanitize-html": "^2.11.0",
+    "swagger-jsdoc": "^6.2.8",
+    "swagger-ui-express": "^5.0.0",
+    "uuid": "^9.0.1",
+    "xss": "^1.0.14"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7",
+    "node-fetch": "^3.3.2"
+  }
+}
