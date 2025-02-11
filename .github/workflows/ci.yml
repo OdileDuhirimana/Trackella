@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        ports:
+          - 3307:3306
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: trackella_db
+          MYSQL_USER: trackella
+          MYSQL_PASSWORD: trackella
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Syntax Check
+        run: npm run check:syntax
+
+      - name: Swagger Validation
+        run: npm run test:swagger
+
+      - name: End-to-End Smoke Test
+        env:
+          SMOKE_DB_HOST: 127.0.0.1
+          SMOKE_DB_PORT: 3307
+          SMOKE_DB_USER: trackella
+          SMOKE_DB_PASSWORD: trackella
+          SMOKE_DB_NAME: trackella_db
+        run: npm test
