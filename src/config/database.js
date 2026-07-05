@@ -45,7 +45,40 @@ function buildDbConfig() {
     port: fromUrl?.port || Number(process.env.DB_PORT) || 3306,
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0
+    queueLimit: 0,
+    // Without this, mysql2 returns DECIMAL columns (expenses.amount,
+    // budgets.limit_amount, savings_goals.target_amount/current_amount) as
+    // strings, while several controllers construct their own response
+    // objects with real JS numbers (e.g. ExpenseService.create's return
+    // value). That inconsistency — the same field is a number from a create
+    // response and a numeric string from a list/get response — is a real API
+    // contract bug, not just a cosmetic quirk: it surfaced directly from an
+    // integration test asserting `amount` by strict equality. Rounding error
+    // for realistic monetary amounts at JS's 64-bit float precision is not a
+    // practical concern here (DECIMAL(10,2) values are always well within
+    // Number.isSafeInteger range even at 100x for cent-precision math).
+    decimalNumbers: true,
+    // FIX (found during exhaustive functional re-verification): mysql2
+    // defaults to `timezone: 'local'`, meaning it converts DATE/DATETIME
+    // values to/from JS Date objects using the *host server's* local
+    // timezone. Every date computation elsewhere in this codebase
+    // (src/shared/dateUtils.js, recurringController.js's toDateOnly/
+    // addCadence, budgetStatus.js) is written entirely in terms of UTC
+    // (getUTCFullYear/getUTCMonth/getUTCDate, Date.UTC(...)). Those two
+    // assumptions only happen to agree when the host's local timezone is
+    // UTC+0. On a host set to any other timezone (verified with
+    // Africa/Kigali, UTC+2), a plain DATE column round-trips through a
+    // silent local-time reinterpretation: a recurring expense rule created
+    // with startDate "2026-04-04" came back from the database as
+    // 2026-04-03T22:00:00Z — one calendar day *earlier* once the app's own
+    // UTC-based `toDateOnly()` strips the time component. That single day
+    // of drift then propagates through every cadence calculation in
+    // processDueRecurringExpenses, silently generating expenses on the
+    // wrong dates. Pinning the driver's timezone to UTC ('Z') makes the
+    // driver's read/write conversions agree with the UTC arithmetic already
+    // used everywhere else in this codebase, independent of what timezone
+    // the host OS happens to be configured with.
+    timezone: 'Z'
   };
 
   if (toBool(process.env.DB_SSL, false)) {
