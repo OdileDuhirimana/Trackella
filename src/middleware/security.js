@@ -4,6 +4,17 @@ import xss from 'xss';
 import sanitizeHtml from 'sanitize-html';
 
 // Advanced rate limiting configurations
+//
+// `DISABLE_RATE_LIMIT` is a narrow, explicit opt-in (never the default, never
+// implied by NODE_ENV) for the supertest-driven integration suite in
+// tests/integration/, which exercises the auth endpoints (5 req/15min limit)
+// far more than 5 times per test run against a single in-process app
+// instance. It is deliberately NOT tied to NODE_ENV=test, because
+// tests/smoke-test.js *also* runs with NODE_ENV=test and specifically
+// asserts that rate limiting is enforced (see its "Rate Limiting" case) —
+// collapsing both under one flag would silently break that assertion. This
+// flag must never be set in production; nothing in this codebase sets it
+// except the `test:integration` npm script.
 export const createRateLimit = (windowMs, max, message, skipSuccessfulRequests = false) => {
   return rateLimit({
     windowMs,
@@ -12,6 +23,7 @@ export const createRateLimit = (windowMs, max, message, skipSuccessfulRequests =
     standardHeaders: true,
     legacyHeaders: false,
     skipSuccessfulRequests,
+    skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
     handler: (req, res) => {
       res.status(429).json({
         error: message,

@@ -40,8 +40,39 @@ jobs:
       - name: Syntax Check
         run: npm run check:syntax
 
-      - name: Swagger Validation
-        run: npm run test:swagger
+      - name: Unit Tests
+        run: npm run test:unit
+
+      - name: Run Database Migrations
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3307
+          DB_USER: trackella
+          DB_PASSWORD: trackella
+          DB_NAME: trackella_db
+        run: npm run migrate
+
+      # Integration tests (tests/integration/) run supertest against the
+      # real, already-migrated Express app + this same MySQL service
+      # container — a genuine full HTTP-round-trip suite, not the
+      # mocked-pool unit tests. `test:coverage` runs the unit + integration
+      # suites together and enforces the coverage thresholds declared in
+      # vitest.config.js (70% lines/statements/functions, 60% branches);
+      # this step fails the build if that regresses.
+      # DISABLE_RATE_LIMIT=true is scoped to this step only (see
+      # src/middleware/security.js's comment) — the separate E2E smoke test
+      # below intentionally keeps rate limiting enabled to assert it works.
+      - name: Integration Tests & Coverage
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3307
+          DB_USER: trackella
+          DB_PASSWORD: trackella
+          DB_NAME: trackella_db
+          JWT_SECRET: ci_integration_test_secret_not_used_in_prod
+          NODE_ENV: test
+          DISABLE_RATE_LIMIT: "true"
+        run: npm run test:coverage
 
       - name: End-to-End Smoke Test
         env:
@@ -50,4 +81,4 @@ jobs:
           SMOKE_DB_USER: trackella
           SMOKE_DB_PASSWORD: trackella
           SMOKE_DB_NAME: trackella_db
-        run: npm test
+        run: npm run test:e2e

@@ -178,9 +178,6 @@ async function shutdown(signal) {
   }
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
-
 async function startServer() {
   try {
     const connected = await testConnection();
@@ -205,6 +202,22 @@ async function startServer() {
   }
 }
 
-startServer();
+// WHY this guard exists: this module used to call startServer() (and
+// register SIGTERM/SIGINT handlers) unconditionally at import time. That
+// made it impossible to `import app from './app.js'` anywhere else — e.g. a
+// supertest-based integration test — without also binding a real port and
+// opening a real MySQL connection pool as an uncontrollable side effect of
+// merely importing the module. Real process startup (`node src/app.js` /
+// `npm start`) still boots exactly as before; anything that imports this
+// module for its `app` export alone (tests, tooling) gets a plain,
+// side-effect-free Express app and decides for itself whether/how to start
+// a listener and a database connection.
+const isMainModule = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (isMainModule) {
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  startServer();
+}
 
+export { startServer };
 export default app;
