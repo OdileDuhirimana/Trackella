@@ -51,3 +51,23 @@ export function authRequired(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }
+
+// Second permission tier, layered on top of (never instead of) the
+// ownership-based `WHERE user_id = ?` scoping already used everywhere else
+// in this codebase. Must run after authRequired — it reads `req.user.role`,
+// which authRequired populates from the verified JWT claims (see
+// authController.js, where `role` is embedded at sign time). There is no
+// separate DB lookup here by design: role is trusted from the token because
+// the token itself is already cryptographically verified by authRequired;
+// re-querying the DB on every request purely to re-confirm a claim already
+// inside a signature-verified JWT would be redundant, at the cost of a
+// (bounded, ~15-minute) delay between an admin demotion and it taking
+// effect — an explicitly accepted tradeoff, not an oversight.
+export function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'Insufficient permissions for this action' });
+    }
+    next();
+  };
+}

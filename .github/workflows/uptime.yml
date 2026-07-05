@@ -1,0 +1,33 @@
+name: Uptime Check
+
+# Scheduled monitoring: pings the deployed instance's /health endpoint on a
+# recurring schedule. See scripts/healthCheck.js for why this exits 0 (not
+# an error) when HEALTH_CHECK_URL isn't configured — there is no live
+# deployment yet (see docs/ARCHITECTURE.md), so this workflow is real,
+# functional monitoring infrastructure that is currently a documented no-op
+# rather than something faking a passing check against a URL that doesn't
+# exist. Set the HEALTH_CHECK_URL repository variable (Settings > Secrets
+# and variables > Actions > Variables) once a deployment is live to activate
+# real checks with no code changes.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  healthcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Ping /health
+        env:
+          HEALTH_CHECK_URL: ${{ vars.HEALTH_CHECK_URL }}
+        run: node scripts/healthCheck.js

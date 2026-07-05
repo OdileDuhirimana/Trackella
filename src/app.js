@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import { testConnection, initializeDatabase, pool } from './config/database.js';
 import { specs, swaggerUi } from './config/swagger.js';
 import { getEnvConfig } from './config/env.js';
+import { initSentry, Sentry } from './config/sentry.js';
 import {
   securityHeaders,
   securityLogger,
@@ -28,6 +29,7 @@ import notificationsRoutes from './routes/notifications.js';
 import goalsRoutes from './routes/goals.js';
 import recurringRoutes from './routes/recurring.js';
 import exportsRoutes from './routes/exports.js';
+import adminRoutes from './routes/admin.js';
 
 let env;
 try {
@@ -36,6 +38,9 @@ try {
   console.error(`❌ Invalid environment configuration: ${error.message}`);
   process.exit(1);
 }
+
+// Opt-in: no-ops entirely if SENTRY_DSN is unset (see src/config/sentry.js).
+initSentry();
 
 const app = express();
 app.set('trust proxy', env.trustProxy ? 1 : false);
@@ -126,6 +131,7 @@ app.use('/api/notifications', notificationsRoutes);
 app.use('/api/goals', goalsRoutes);
 app.use('/api/recurring', recurringRoutes);
 app.use('/api/exports', exportsRoutes);
+app.use('/api/admin', adminRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found' });
@@ -135,6 +141,19 @@ app.use((err, req, res, next) => {
   const isBadJson = err instanceof SyntaxError && err.status === 400 && 'body' in err;
   const status = isBadJson ? 400 : (err.status || 500);
   const message = isBadJson ? 'Invalid JSON payload' : (err.message || 'Internal Server Error');
+
+  // Only unexpected server-side failures (5xx) go to Sentry — routine 4xx
+  // (validation failures, 401s, 404s) are expected client-driven outcomes,
+  // not incidents, and reporting all of them would drown real errors in
+  // noise (and burn a free-tier event quota fast). Sentry.captureException
+  // is a safe no-op when SENTRY_DSN is unset (see src/config/sentry.js), so
+  // this line has zero effect in an environment without error tracking
+  // configured.
+  if (status >= 500) {
+    Sentry.captureException(err, {
+      extra: { requestId: req.requestId, method: req.method, path: req.originalUrl }
+    });
+  }
 
   console.error('Error:', {
     requestId: req.requestId,
