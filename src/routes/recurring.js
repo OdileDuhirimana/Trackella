@@ -9,6 +9,7 @@ import {
   processDueRecurringExpenses,
   validateCreateRecurring,
   validateRecurringId,
+  validateListRecurring,
   validateUpdateRecurring
 } from '../controllers/recurringController.js';
 
@@ -35,7 +36,7 @@ const router = Router();
  *       - bearerAuth: []
  */
 router.post('/', authRequired, validateCreateRecurring, createRecurringExpense);
-router.get('/', authRequired, listRecurringExpenses);
+router.get('/', authRequired, validateListRecurring, listRecurringExpenses);
 
 /**
  * @swagger

@@ -1,6 +1,18 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { createSession, listSessions, getSession, postMessage, updateSession, deleteSession } from '../controllers/chatSessionsController.js';
+import {
+  createSession,
+  listSessions,
+  getSession,
+  postMessage,
+  updateSession,
+  deleteSession,
+  validateSessionId,
+  validateCreateSession,
+  validatePostMessage,
+  validateUpdateSession,
+  validateListSessions
+} from '../controllers/chatSessionsController.js';
 
 const router = Router();
 
@@ -62,7 +74,7 @@ const router = Router();
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.post('/sessions', authRequired, createSession);
+router.post('/sessions', authRequired, validateCreateSession, createSession);
 
 /**
  * @swagger
@@ -110,7 +122,7 @@ router.post('/sessions', authRequired, createSession);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/sessions', authRequired, listSessions);
+router.get('/sessions', authRequired, validateListSessions, listSessions);
 
 /**
  * @swagger
@@ -177,7 +189,7 @@ router.get('/sessions', authRequired, listSessions);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/sessions/:id', authRequired, getSession);
+router.get('/sessions/:id', authRequired, validateSessionId, getSession);
 
 /**
  * @swagger
@@ -264,7 +276,7 @@ router.get('/sessions/:id', authRequired, getSession);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.post('/sessions/:id/messages', authRequired, postMessage);
+router.post('/sessions/:id/messages', authRequired, validateSessionId, validatePostMessage, postMessage);
 
 /**
  * @swagger
@@ -328,7 +340,7 @@ router.post('/sessions/:id/messages', authRequired, postMessage);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.patch('/sessions/:id', authRequired, updateSession);
+router.patch('/sessions/:id', authRequired, validateSessionId, validateUpdateSession, updateSession);
 
 /**
  * @swagger
@@ -358,6 +370,6 @@ router.patch('/sessions/:id', authRequired, updateSession);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.delete('/sessions/:id', authRequired, deleteSession);
+router.delete('/sessions/:id', authRequired, validateSessionId, deleteSession);
 
 export default router;

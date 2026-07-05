@@ -8,17 +8,17 @@ const router = Router();
 /**
  * @swagger
  * tags:
- *   name: AI Chat
- *   description: AI-powered chat with comprehensive user context
+ *   name: Financial Assistant
+ *   description: Rule-based chat assistant that answers questions using the user's own data (deterministic keyword matching, not a machine-learned or generative model)
  */
 
 /**
  * @swagger
  * /api/chat:
  *   post:
- *     summary: AI Chat with full user context
- *     description: Get AI-powered responses based on comprehensive user data including expenses, budgets, spending patterns, and behavioral insights
- *     tags: [AI Chat]
+ *     summary: Ask the financial assistant a question
+ *     description: Returns a templated response, populated with the user's real numbers, selected by keyword-matching the query (e.g. "budget", "spend", "mood"). Not an LLM integration — see docs/ARCHITECTURE.md.
+ *     tags: [Financial Assistant]
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -38,7 +38,7 @@ const router = Router();
  *                 example: "What is my biggest spending category this month?"
  *     responses:
  *       200:
- *         description: AI response with personalized insights
+ *         description: Assistant response with personalized figures
  *         content:
  *           application/json:
  *             schema:
@@ -46,7 +46,7 @@ const router = Router();
  *               properties:
  *                 answer:
  *                   type: string
- *                   description: AI-generated response based on user's financial data
+ *                   description: Templated response populated with the user's financial data
  *                   example: "Your biggest spending category this month is Food with $450.25 (36% of your total spending). You've spent $1,250.75 across 25 expenses this month."
  *                 type:
  *                   type: string

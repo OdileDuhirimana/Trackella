@@ -130,200 +130,40 @@ export async function testConnection() {
   }
 }
 
-// Initialize database tables
+// Initialize database schema.
+//
+// This delegates to the Umzug migration runner (src/migrations/runner.js)
+// instead of inlining `CREATE TABLE IF NOT EXISTS` statements directly, for
+// two reasons documented in docs/ARCHITECTURE.md ("Tradeoffs"):
+//   1. It previously duplicated the entire schema definition that also had to
+//      be kept in sync with src/migrations/001_initial_schema.migration.js;
+//      one source of truth for schema removes that drift risk entirely.
+//   2. The previous version acquired a pooled connection via
+//      `pool.getConnection()` and only called `connection.release()` on the
+//      success path — if any statement threw, the connection was never
+//      released back to the pool, silently shrinking the pool's capacity by
+//      one on every failed boot/restart. Migrations run over `pool.query`
+//      directly (no manually-checked-out connection to leak), and the
+//      surrounding try/finally here is kept anyway as defense in depth for
+//      any future code path that does check out a connection.
 export async function initializeDatabase() {
+  let connection;
   try {
     await ensureDatabaseExists();
-    const connection = await pool.getConnection();
+    connection = await pool.getConnection();
     const databaseName = getSafeDatabaseName();
-    
-    // Create database if it doesn't exist
     await connection.query(`CREATE DATABASE IF NOT EXISTS \`${databaseName}\``);
     await connection.query(`USE \`${databaseName}\``);
-    
-    // Create users table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        id VARCHAR(36) PRIMARY KEY,
-        email VARCHAR(255) UNIQUE NOT NULL,
-        username VARCHAR(100),
-        password_hash VARCHAR(255) NOT NULL,
-        xp INT DEFAULT 0,
-        level INT DEFAULT 1,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-      )
-    `);
-    
-    // Create expenses table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS expenses (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        amount DECIMAL(10,2) NOT NULL,
-        category VARCHAR(100) NOT NULL,
-        description TEXT,
-        date TIMESTAMP NOT NULL,
-        mood VARCHAR(50),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_user_date (user_id, date),
-        INDEX idx_user_category (user_id, category)
-      )
-    `);
-    
-    // Create budgets table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS budgets (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        category VARCHAR(100) NOT NULL,
-        limit_amount DECIMAL(10,2) NOT NULL,
-        month VARCHAR(7) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        UNIQUE KEY unique_user_category_month (user_id, category, month)
-      )
-    `);
-    
-    // Create tokens table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS tokens (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        token VARCHAR(500) NOT NULL,
-        type ENUM('refresh', 'access') DEFAULT 'refresh',
-        expires_at TIMESTAMP NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_token (token),
-        INDEX idx_user_id (user_id)
-      )
-    `);
-    
-    // Create achievements table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS achievements (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        badge VARCHAR(100) NOT NULL,
-        description TEXT,
-        earned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        UNIQUE KEY unique_user_badge (user_id, badge)
-      )
-    `);
-    
-    // Create notifications table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS notifications (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        type VARCHAR(50) NOT NULL,
-        title VARCHAR(255) NOT NULL,
-        message TEXT NOT NULL,
-        data JSON,
-        read_status BOOLEAN DEFAULT FALSE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_user_read (user_id, read_status)
-      )
-    `);
-    
-    // Create chat_sessions table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS chat_sessions (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        title VARCHAR(255) NOT NULL,
-        status ENUM('active', 'closed', 'archived') DEFAULT 'active',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
-    const [statusColumnRows] = await connection.query(
-      `
-      SELECT COLUMN_NAME
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = ?
-        AND TABLE_NAME = 'chat_sessions'
-        AND COLUMN_NAME = 'status'
-      `,
-      [databaseName]
-    );
-    if (!statusColumnRows.length) {
-      await connection.query(`
-        ALTER TABLE chat_sessions
-        ADD COLUMN status ENUM('active', 'closed', 'archived') DEFAULT 'active'
-      `);
-    }
-    
-    // Create chat_messages table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS chat_messages (
-        id VARCHAR(36) PRIMARY KEY,
-        session_id VARCHAR(36) NOT NULL,
-        user_id VARCHAR(36) NOT NULL,
-        role ENUM('user', 'assistant') NOT NULL,
-        content TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_session (session_id)
-      )
-    `);
-
-    // Create savings_goals table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS savings_goals (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        title VARCHAR(255) NOT NULL,
-        target_amount DECIMAL(10,2) NOT NULL,
-        current_amount DECIMAL(10,2) DEFAULT 0,
-        target_date DATE,
-        status ENUM('active', 'completed', 'paused') DEFAULT 'active',
-        notes TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_user_status (user_id, status),
-        INDEX idx_target_date (target_date)
-      )
-    `);
-
-    // Create recurring_expenses table
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS recurring_expenses (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        amount DECIMAL(10,2) NOT NULL,
-        category VARCHAR(100) NOT NULL,
-        description TEXT,
-        mood VARCHAR(50),
-        cadence ENUM('daily', 'weekly', 'monthly') NOT NULL,
-        start_date DATE NOT NULL,
-        end_date DATE,
-        is_active BOOLEAN DEFAULT TRUE,
-        last_generated_at DATE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        INDEX idx_user_active (user_id, is_active),
-        INDEX idx_start_date (start_date)
-      )
-    `);
-    
-    connection.release();
-    console.log('✅ Database tables initialized successfully');
-    return true;
-  } catch (error) {
-    console.error('❌ Database initialization failed:', error.message);
-    return false;
+  } finally {
+    if (connection) connection.release();
   }
+
+  const { createMigrator } = await import('../migrations/runner.js');
+  const migrator = createMigrator();
+  await migrator.up();
+
+  console.log('✅ Database schema up to date (migrations applied)');
+  return true;
 }
 
 export { pool };

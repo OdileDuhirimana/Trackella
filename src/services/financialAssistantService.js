@@ -2,16 +2,35 @@ import { User } from '../models/User.js';
 import { Expense } from '../models/Expense.js';
 import { Budget } from '../models/Budget.js';
 import { Achievement } from '../models/Achievement.js';
-import { 
-  UserService, 
-  ExpenseService, 
-  BudgetService, 
+import {
+  UserService,
+  ExpenseService,
+  BudgetService,
   AchievementService,
-  NotificationService 
+  NotificationService
 } from './databaseService.js';
+import { calculateBudgetStatus } from '../shared/budgetStatus.js';
+import { currentMonthKey } from '../shared/dateUtils.js';
 
-export class AIChatService {
-  // Get comprehensive user data for AI analysis
+// FinancialAssistantService (formerly "AIChatService").
+//
+// HONESTY NOTE (see docs/ARCHITECTURE.md "Tradeoffs" for the full writeup):
+// This service was previously named and documented as "AI-powered" /
+// "AI Chat" throughout the codebase (Swagger docs, README, route comments).
+// It is not — `generateContextualResponse()` below is deterministic keyword
+// matching (`if (query.includes('budget'))`) against hardcoded response
+// templates. There is no LLM API call, no prompt, no model inference
+// anywhere in this file or its dependency tree. Renaming it and correcting
+// every reference to "rule-based" / "template-based" is a deliberate
+// portfolio-honesty fix: a technical interviewer who reads this file will
+// find exactly what the documentation now says they'll find. See
+// docs/ARCHITECTURE.md Future Improvements for what a genuine LLM-backed
+// version of this feature would need (a model provider, cost/latency
+// tradeoffs, prompt-injection mitigation for the fact that this assembles
+// user financial data into a natural-language answer) — that is out of scope
+// for this pass and is called out explicitly rather than silently omitted.
+export class FinancialAssistantService {
+  // Get comprehensive user data for the assistant to reason over
   static async getUserContext(userId) {
     try {
       // Get user profile
@@ -23,8 +42,7 @@ export class AIChatService {
       const expenses = allExpenses.map(expense => new Expense(expense));
 
       // Get current month expenses
-      const now = new Date();
-      const currentMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth()+1).padStart(2,'0')}`;
+      const currentMonth = currentMonthKey();
       const currentMonthExpenses = expenses.filter(e => e.date.toISOString().startsWith(currentMonth));
 
       // Get budgets
@@ -67,7 +85,7 @@ export class AIChatService {
           currentMonth,
           totalSpent: currentMonthExpenses.reduce((sum, e) => sum + e.amount, 0),
           expenseCount: currentMonthExpenses.length,
-          averageExpense: currentMonthExpenses.length > 0 ? 
+          averageExpense: currentMonthExpenses.length > 0 ?
             currentMonthExpenses.reduce((sum, e) => sum + e.amount, 0) / currentMonthExpenses.length : 0,
           topCategory: this.getTopCategory(currentMonthExpenses),
           spendingTrend: this.calculateSpendingTrend(expenses),
@@ -122,14 +140,19 @@ export class AIChatService {
     };
   }
 
-  // Calculate budget analytics
+  // Calculate budget analytics. Delegates the actual spend/status math to
+  // shared/budgetStatus.js — the single canonical implementation — rather
+  // than Budget.calculateStatus(), which was a second, divergent
+  // implementation of the same percentage-band logic (see
+  // shared/budgetStatus.js header comment for the full history).
   static calculateBudgetAnalytics(budgets, expenses) {
     const budgetStatus = budgets.map(budget => {
       const categoryExpenses = expenses.filter(e => e.category === budget.category);
       const spent = categoryExpenses.reduce((sum, e) => sum + e.amount, 0);
+      const status = calculateBudgetStatus(budget.limitAmount, spent);
       return {
         ...budget.toAIJSON(),
-        ...budget.calculateStatus(spent)
+        ...status
       };
     });
 
@@ -142,7 +165,7 @@ export class AIChatService {
       totalBudget,
       totalSpent,
       overallPercentage: Math.round(overallPercentage * 100) / 100,
-      overallStatus: overallPercentage >= 100 ? 'exceeded' : 
+      overallStatus: overallPercentage >= 100 ? 'exceeded' :
                    overallPercentage >= 80 ? 'warning' : 'safe'
     };
   }
@@ -171,7 +194,7 @@ export class AIChatService {
     // Weekend vs weekday analysis
     const weekendExpenses = expenses.filter(e => e.isWeekend());
     const weekdayExpenses = expenses.filter(e => !e.isWeekend());
-    
+
     const weekendTotal = weekendExpenses.reduce((sum, e) => sum + e.amount, 0);
     const weekdayTotal = weekdayExpenses.reduce((sum, e) => sum + e.amount, 0);
 
@@ -234,38 +257,40 @@ export class AIChatService {
 
     const recent = monthlySpending[months[months.length - 1]];
     const previous = monthlySpending[months[months.length - 2]];
-    
+
     const change = ((recent - previous) / previous) * 100;
-    
+
     if (change > 20) return 'increasing';
     if (change < -20) return 'decreasing';
     return 'stable';
   }
 
-  // Generate AI response based on user context
+  // Generate a response based on the user's financial context.
+  // NOT an LLM call — see class-level comment.
   static async generateResponse(userId, userQuery) {
     try {
       const userContext = await this.getUserContext(userId);
-
-      // Generate response based on context
       return this.generateContextualResponse(userQuery, userContext);
     } catch (error) {
-      console.error('Error generating AI response:', error);
+      console.error('Error generating assistant response:', error);
       return {
         error: 'Unable to process your request at this time. Please try again later.'
       };
     }
   }
 
-  // Generate contextual response
+  // Generates a response via deterministic keyword matching against the
+  // user's financial context, then fills a hardcoded template with real
+  // numbers from that context. This is intentionally simple rule-based logic,
+  // not a machine-learned or generative model — see class-level comment.
   static generateContextualResponse(query, context) {
     const lowerQuery = query.toLowerCase();
-    
+
     // Budget-related queries
     if (lowerQuery.includes('budget') || lowerQuery.includes('limit')) {
       const exceededBudgets = context.budgets.status.budgets.filter(b => b.isExceeded);
       const warningBudgets = context.budgets.status.budgets.filter(b => b.isWarning);
-      
+
       if (exceededBudgets.length > 0) {
         return {
           message: `You've exceeded ${exceededBudgets.length} budget(s): ${exceededBudgets.map(b => `${b.category} ($${b.spent.toFixed(2)} of $${b.limit})`).join(', ')}. Consider reviewing your spending in these categories.`,
@@ -298,14 +323,14 @@ export class AIChatService {
         };
       }
     }
-    
+
     // Spending analysis queries
     if (lowerQuery.includes('spend') || lowerQuery.includes('expense') || lowerQuery.includes('money')) {
       const topCategory = context.context.topCategory;
       const weekendPercentage = context.context.totalSpent > 0
         ? (context.analytics.spending.weekendSpending / context.context.totalSpent * 100)
         : 0;
-      
+
       return {
         message: `This month you've spent $${context.context.totalSpent.toFixed(2)} across ${context.context.expenseCount} expenses. Your top category is ${topCategory?.category || 'None'} ($${topCategory?.amount.toFixed(2) || 0}). You spend ${weekendPercentage.toFixed(1)}% of your money on weekends.`,
         type: 'info',
@@ -316,7 +341,7 @@ export class AIChatService {
         ]
       };
     }
-    
+
     // Achievement queries
     if (lowerQuery.includes('achievement') || lowerQuery.includes('badge') || lowerQuery.includes('level')) {
       return {
@@ -329,12 +354,12 @@ export class AIChatService {
         ]
       };
     }
-    
+
     // Mood correlation queries
     if (lowerQuery.includes('mood') || lowerQuery.includes('emotion') || lowerQuery.includes('feeling')) {
       const moodAnalysis = context.analytics.behavioral.moodAnalysis;
       const topMood = Object.keys(moodAnalysis).sort((a,b) => moodAnalysis[b].average - moodAnalysis[a].average)[0];
-      
+
       if (topMood) {
         return {
           message: `Your spending patterns show that you tend to spend more when feeling ${topMood} (average: $${moodAnalysis[topMood].average.toFixed(2)} per expense). This could indicate emotional spending patterns.`,
@@ -357,7 +382,7 @@ export class AIChatService {
         };
       }
     }
-    
+
     // General financial advice
     return {
       message: `Based on your current financial situation: You've spent $${context.context.totalSpent.toFixed(2)} this month with a ${context.context.budgetStatus} budget status. Your spending trend is ${context.context.spendingTrend}.`,

@@ -1,309 +1,79 @@
+import { query } from 'express-validator';
 import { ExpenseService, BudgetService } from '../services/databaseService.js';
+import { handleValidationErrors } from '../middleware/security.js';
+import { monthKey, getMonthBounds, currentMonthKey } from '../shared/dateUtils.js';
+import { insightsCache } from '../shared/ttlCache.js';
+import {
+  toNumber,
+  round2,
+  aggregateByCategory,
+  buildStory,
+  calculateBudgetAdherenceScore,
+  calculateConsistencyScore,
+  calculateDiscretionaryScore,
+  calculateTrackingScore,
+  scoreToGrade,
+  recommendationsFromComponents,
+  calculateAnomalies
+} from '../shared/insightsCalculations.js';
 
-function toDate(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function toNumber(value) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
-}
-
-function round2(value) {
-  return Math.round(value * 100) / 100;
-}
-
-function monthKey(dateValue) {
-  const date = toDate(dateValue);
-  if (!date) return null;
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-function parseMonthParam(month) {
-  if (!month || typeof month !== 'string') return null;
-  return /^\d{4}-\d{2}$/.test(month) ? month : null;
-}
-
-function getMonthBounds(month) {
-  const parsed = parseMonthParam(month);
-  const now = new Date();
-  const year = parsed ? Number(parsed.slice(0, 4)) : now.getUTCFullYear();
-  const monthIndex = parsed ? Number(parsed.slice(5, 7)) - 1 : now.getUTCMonth();
-
-  const start = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0, 0));
-  const end = new Date(Date.UTC(year, monthIndex + 1, 0, 23, 59, 59, 999));
-  return { start, end, month: `${year}-${String(monthIndex + 1).padStart(2, '0')}` };
-}
-
-function filterByRange(expenses, start, end) {
-  const startTs = start.getTime();
-  const endTs = end.getTime();
-  return expenses.filter((expense) => {
-    const date = toDate(expense.date);
-    if (!date) return false;
-    const ts = date.getTime();
-    return ts >= startTs && ts <= endTs;
-  });
-}
-
-function aggregateByCategory(expenses) {
-  const byCategory = {};
-  expenses.forEach((expense) => {
-    byCategory[expense.category] = (byCategory[expense.category] || 0) + toNumber(expense.amount);
-  });
-  return byCategory;
-}
-
-function buildStory(expenses) {
-  if (expenses.length === 0) {
-    return {
-      title: 'Your Monthly Story',
-      summary: 'No expenses yet this month. A perfect time to set intentions and budgets!'
-    };
+function getTimeframeStart(timeframe, now) {
+  if (timeframe === 'weekly') {
+    const start = new Date(now);
+    start.setUTCDate(now.getUTCDate() - 6);
+    start.setUTCHours(0, 0, 0, 0);
+    return start;
   }
-
-  const total = expenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
-  const byCategory = aggregateByCategory(expenses);
-  const topCategory = Object.entries(byCategory).sort((a, b) => b[1] - a[1])[0];
-
-  const dayTotals = {};
-  expenses.forEach((expense) => {
-    const date = toDate(expense.date);
-    if (!date) return;
-    const dayName = date.toLocaleDateString('en-US', { weekday: 'long' });
-    dayTotals[dayName] = (dayTotals[dayName] || 0) + toNumber(expense.amount);
-  });
-  const topDay = Object.entries(dayTotals).sort((a, b) => b[1] - a[1])[0];
-
-  return {
-    title: 'Your Monthly Story',
-    summary: `You spent $${round2(total).toFixed(2)} so far. ${topCategory ? `Most went to ${topCategory[0]}. ` : ''}${topDay ? `Your priciest day tends to be ${topDay[0]}. ` : ''}Keep going with intentional spending.`
-  };
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
-function mean(values) {
-  if (!values.length) return 0;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function standardDeviation(values) {
-  if (values.length <= 1) return 0;
-  const avg = mean(values);
-  const variance = values.reduce((sum, value) => sum + (value - avg) ** 2, 0) / values.length;
-  return Math.sqrt(variance);
-}
-
-function clamp(value, min = 0, max = 100) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function calculateBudgetAdherenceScore(expenses, budgets) {
-  if (!budgets.length) {
-    return { score: 60, details: 'No budgets set for this month yet.' };
-  }
-
-  const perBudgetScores = budgets.map((budget) => {
-    const budgetLimit = toNumber(budget.limit_amount);
-    const spent = expenses
-      .filter((expense) => expense.category === budget.category)
-      .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
-    const percentage = budgetLimit > 0 ? (spent / budgetLimit) * 100 : 0;
-
-    let score = 100;
-    if (percentage > 70 && percentage <= 100) {
-      score = 100 - (percentage - 70) * 1.5;
-    } else if (percentage > 100) {
-      score = 55 - (percentage - 100) * 0.8;
-    }
-
-    return clamp(score, 0, 100);
-  });
-
-  return {
-    score: round2(mean(perBudgetScores)),
-    details: `${budgets.length} budgets evaluated`
-  };
-}
-
-function calculateConsistencyScore(expenses) {
-  const dailyTotals = {};
-  expenses.forEach((expense) => {
-    const date = toDate(expense.date);
-    if (!date) return;
-    const dayKey = date.toISOString().slice(0, 10);
-    dailyTotals[dayKey] = (dailyTotals[dayKey] || 0) + toNumber(expense.amount);
-  });
-
-  const totals = Object.values(dailyTotals);
-  if (totals.length < 4) {
-    return { score: 60, details: 'Not enough daily activity to evaluate stability yet.' };
-  }
-
-  const avg = mean(totals);
-  const deviation = standardDeviation(totals);
-  const cv = avg > 0 ? deviation / avg : 0;
-  const score = clamp(100 - cv * 100, 0, 100);
-
-  return {
-    score: round2(score),
-    details: `Coefficient of variation: ${round2(cv)}`
-  };
-}
-
-function calculateDiscretionaryScore(expenses) {
-  if (!expenses.length) {
-    return { score: 70, details: 'No spending data this month yet.' };
-  }
-
-  const discretionaryCategories = new Set(['Entertainment', 'Shopping', 'Other']);
-  const total = expenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
-  const discretionary = expenses
-    .filter((expense) => discretionaryCategories.has(expense.category))
-    .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
-
-  const ratio = total > 0 ? discretionary / total : 0;
-  return {
-    score: round2(clamp(100 - ratio * 100, 0, 100)),
-    details: `Discretionary share: ${round2(ratio * 100)}%`
-  };
-}
-
-function calculateTrackingScore(expenses, monthBounds) {
-  const uniqueDays = new Set(
-    expenses
-      .map((expense) => toDate(expense.date))
-      .filter(Boolean)
-      .map((date) => date.toISOString().slice(0, 10))
-  ).size;
-
-  const currentMonth = monthKey(new Date());
-  const isCurrentMonth = monthBounds.month === currentMonth;
-  const totalDays = isCurrentMonth
-    ? new Date().getUTCDate()
-    : new Date(monthBounds.end).getUTCDate();
-
-  const score = totalDays > 0 ? clamp((uniqueDays / totalDays) * 100, 0, 100) : 0;
-
-  return {
-    score: round2(score),
-    details: `${uniqueDays} active tracking days out of ${totalDays}`
-  };
-}
-
-function scoreToGrade(score) {
-  if (score >= 85) return 'A';
-  if (score >= 70) return 'B';
-  if (score >= 55) return 'C';
-  if (score >= 40) return 'D';
-  return 'E';
-}
-
-function recommendationsFromComponents(components) {
-  const recommendations = [];
-
-  if (components.budgetAdherence.score < 65) {
-    recommendations.push('Reduce spending in categories where budget usage is near or above 100%.');
-  }
-  if (components.consistency.score < 60) {
-    recommendations.push('Stabilize weekly spending with category caps to reduce expense spikes.');
-  }
-  if (components.discretionaryBalance.score < 60) {
-    recommendations.push('Lower discretionary spending (Entertainment/Shopping/Other) to boost savings capacity.');
-  }
-  if (components.trackingDiscipline.score < 50) {
-    recommendations.push('Track expenses more consistently to improve insight quality and control.');
-  }
-
-  if (!recommendations.length) {
-    recommendations.push('Maintain current habits and consider increasing savings goals for faster progress.');
-  }
-
-  return recommendations;
-}
-
-function calculateAnomalies(expenses, minAmount = 20) {
-  if (expenses.length < 5) {
-    return [];
-  }
-
-  const allAmounts = expenses.map((expense) => toNumber(expense.amount));
-  const amountMean = mean(allAmounts);
-  const amountStd = standardDeviation(allAmounts);
-
-  const categoryStats = {};
-  expenses.forEach((expense) => {
-    const category = expense.category || 'Other';
-    categoryStats[category] = categoryStats[category] || [];
-    categoryStats[category].push(toNumber(expense.amount));
-  });
-
-  const categoryMeanStd = Object.fromEntries(
-    Object.entries(categoryStats).map(([category, amounts]) => [
-      category,
-      { mean: mean(amounts), std: standardDeviation(amounts) }
-    ])
-  );
-
-  const anomalies = [];
-
-  expenses.forEach((expense) => {
-    const amount = toNumber(expense.amount);
-    if (amount < minAmount) return;
-
-    const globalZ = amountStd > 0 ? (amount - amountMean) / amountStd : 0;
-    const stats = categoryMeanStd[expense.category] || { mean: 0, std: 0 };
-    const categoryZ = stats.std > 0 ? (amount - stats.mean) / stats.std : 0;
-
-    if (globalZ >= 2.2 || categoryZ >= 2.2) {
-      const severity = globalZ >= 3 || categoryZ >= 3 ? 'high' : 'medium';
-      anomalies.push({
-        id: expense.id,
-        amount: round2(amount),
-        category: expense.category,
-        description: expense.description || '',
-        date: toDate(expense.date)?.toISOString() || null,
-        severity,
-        score: round2(Math.max(globalZ, categoryZ)),
-        reason: globalZ >= categoryZ
-          ? `Amount is unusually high vs your overall average ($${round2(amountMean)}).`
-          : `Amount is unusually high within ${expense.category} spending.`
-      });
-    }
-  });
-
-  return anomalies.sort((a, b) => b.score - a.score);
-}
+// PERF FIX (DB-07/PERF-01): every handler in this file previously called
+// `ExpenseService.findByUserId(req.user.id)` with no filters — fetching a
+// user's *entire* expense history into Node memory on every single request —
+// then filtered/aggregated it with array methods. As a user's expense count
+// grows into the thousands, that cost scales linearly per request regardless
+// of how narrow the requested window (a single week) actually is. Every
+// handler below now calls `ExpenseService.findByUserIdInRange`, which pushes
+// the date-range filter into SQL (using the existing idx_user_date index)
+// so only the rows relevant to the request are ever transferred or held in
+// memory.
+//
+// CACHING (PERF-04/SCALE-01): these endpoints are also wrapped in a short
+// (30s) per-user TTL cache (src/shared/ttlCache.js) — a dashboard polling
+// its own summary/health/pie endpoints on refresh was recomputing the exact
+// same aggregation from a fresh SQL query every time. Cache keys include
+// every query parameter that changes the result (timeframe/month/etc.) so
+// two different requested views for the same user never collide. Mutating
+// endpoints (create/update/delete expense or budget) call
+// `insightsCache.invalidateUser(req.user.id)` so a change is visible on the
+// user's very next read rather than waiting out the TTL.
 
 export async function getAnalyticsSummary(req, res, next) {
   try {
     const { timeframe = 'monthly' } = req.query;
-    const now = new Date();
+    const cacheKey = `${req.user.id}:summary:${timeframe}`;
 
-    let start;
-    if (timeframe === 'weekly') {
-      start = new Date(now);
-      start.setUTCDate(now.getUTCDate() - 6);
-      start.setUTCHours(0, 0, 0, 0);
-    } else {
-      start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    }
+    const payload = await insightsCache.getOrCompute(cacheKey, async () => {
+      const now = new Date();
+      const start = getTimeframeStart(timeframe, now);
 
-    const expenses = await ExpenseService.findByUserId(req.user.id);
-    const filteredExpenses = filterByRange(expenses, start, now);
-    const total = filteredExpenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
-    const count = filteredExpenses.length;
-    const average = count > 0 ? total / count : 0;
-    const byCategory = aggregateByCategory(filteredExpenses);
-    const topCategory = Object.entries(byCategory).sort((a, b) => b[1] - a[1])[0];
+      const filteredExpenses = await ExpenseService.findByUserIdInRange(req.user.id, start, now);
+      const total = filteredExpenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
+      const count = filteredExpenses.length;
+      const average = count > 0 ? total / count : 0;
+      const byCategory = aggregateByCategory(filteredExpenses);
+      const topCategory = Object.entries(byCategory).sort((a, b) => b[1] - a[1])[0];
 
-    res.json({
-      timeframe,
-      total: round2(total),
-      count,
-      average: round2(average),
-      topCategory: topCategory ? { category: topCategory[0], amount: round2(topCategory[1]) } : null
+      return {
+        timeframe,
+        total: round2(total),
+        count,
+        average: round2(average),
+        topCategory: topCategory ? { category: topCategory[0], amount: round2(topCategory[1]) } : null
+      };
     });
+
+    res.json(payload);
   } catch (e) {
     next(e);
   }
@@ -312,33 +82,29 @@ export async function getAnalyticsSummary(req, res, next) {
 export async function getAnalyticsPie(req, res, next) {
   try {
     const { timeframe = 'monthly' } = req.query;
-    const now = new Date();
+    const cacheKey = `${req.user.id}:pie:${timeframe}`;
 
-    let start;
-    if (timeframe === 'weekly') {
-      start = new Date(now);
-      start.setUTCDate(now.getUTCDate() - 6);
-      start.setUTCHours(0, 0, 0, 0);
-    } else {
-      start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    }
+    const payload = await insightsCache.getOrCompute(cacheKey, async () => {
+      const now = new Date();
+      const start = getTimeframeStart(timeframe, now);
 
-    const expenses = await ExpenseService.findByUserId(req.user.id);
-    const filteredExpenses = filterByRange(expenses, start, now);
-    const byCategory = aggregateByCategory(filteredExpenses);
-    const labels = Object.keys(byCategory);
-    const values = Object.values(byCategory).map((value) => round2(value));
+      const categoryTotals = await ExpenseService.getCategoryTotalsInRange(req.user.id, start, now);
+      const labels = categoryTotals.map((entry) => entry.category);
+      const values = categoryTotals.map((entry) => round2(entry.total));
 
-    const colorScheme = [
-      '#0A9396', '#EE9B00', '#AE2012', '#005F73', '#CA6702',
-      '#94D2BD', '#BB3E03', '#001219', '#E9D8A6', '#9B2226'
-    ];
+      const colorScheme = [
+        '#0A9396', '#EE9B00', '#AE2012', '#005F73', '#CA6702',
+        '#94D2BD', '#BB3E03', '#001219', '#E9D8A6', '#9B2226'
+      ];
 
-    res.json({
-      labels,
-      values,
-      colorScheme: colorScheme.slice(0, labels.length)
+      return {
+        labels,
+        values,
+        colorScheme: colorScheme.slice(0, labels.length)
+      };
     });
+
+    res.json(payload);
   } catch (e) {
     next(e);
   }
@@ -348,10 +114,14 @@ export async function getAnalyticsLine(req, res, next) {
   try {
     const { timeframe = 'monthly' } = req.query;
     const now = new Date();
-    const expenses = await ExpenseService.findByUserId(req.user.id);
     const data = [];
 
     if (timeframe === 'weekly') {
+      const rangeStart = new Date(now);
+      rangeStart.setUTCDate(now.getUTCDate() - 6);
+      rangeStart.setUTCHours(0, 0, 0, 0);
+      const expenses = await ExpenseService.findByUserIdInRange(req.user.id, rangeStart, now);
+
       for (let i = 6; i >= 0; i -= 1) {
         const day = new Date(now);
         day.setUTCDate(now.getUTCDate() - i);
@@ -359,12 +129,15 @@ export async function getAnalyticsLine(req, res, next) {
         const dayKey = day.toISOString().slice(0, 10);
 
         const total = expenses
-          .filter((expense) => toDate(expense.date)?.toISOString().slice(0, 10) === dayKey)
+          .filter((expense) => new Date(expense.date).toISOString().slice(0, 10) === dayKey)
           .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
 
         data.push({ date: dayKey, total: round2(total) });
       }
     } else {
+      const rangeStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
+      const expenses = await ExpenseService.findByUserIdInRange(req.user.id, rangeStart, now);
+
       for (let i = 11; i >= 0; i -= 1) {
         const monthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
         const monthStr = `${monthDate.getUTCFullYear()}-${String(monthDate.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -390,7 +163,9 @@ export async function getAIInsights(req, res, next) {
     const lastMonthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const lastMonth = monthKey(lastMonthDate);
 
-    const expenses = await ExpenseService.findByUserId(req.user.id);
+    const rangeStart = new Date(Date.UTC(lastMonthDate.getUTCFullYear(), lastMonthDate.getUTCMonth(), 1));
+    const expenses = await ExpenseService.findByUserIdInRange(req.user.id, rangeStart, now);
+
     const currentExpenses = expenses.filter((expense) => monthKey(expense.date) === currentMonth);
     const lastMonthExpenses = expenses.filter((expense) => monthKey(expense.date) === lastMonth);
 
@@ -417,7 +192,7 @@ export async function getAIInsights(req, res, next) {
 
     const weekendTotal = currentExpenses
       .filter((expense) => {
-        const day = toDate(expense.date)?.getUTCDay();
+        const day = new Date(expense.date).getUTCDay();
         return day === 0 || day === 6;
       })
       .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
@@ -461,9 +236,8 @@ export async function getAIInsights(req, res, next) {
 
 export async function getStory(req, res, next) {
   try {
-    const currentMonth = monthKey(new Date());
-    const expenses = await ExpenseService.findByUserId(req.user.id);
-    const monthExpenses = expenses.filter((expense) => monthKey(expense.date) === currentMonth);
+    const monthBounds = getMonthBounds(currentMonthKey());
+    const monthExpenses = await ExpenseService.findByUserIdInRange(req.user.id, monthBounds.start, monthBounds.end);
     res.json(buildStory(monthExpenses));
   } catch (e) {
     next(e);
@@ -473,47 +247,55 @@ export async function getStory(req, res, next) {
 export async function getFinancialHealth(req, res, next) {
   try {
     const { month } = req.query;
-    const monthBounds = getMonthBounds(month);
-    const expenses = await ExpenseService.findByUserId(req.user.id);
-    const budgets = await BudgetService.findByUserId(req.user.id, monthBounds.month);
-    const monthExpenses = filterByRange(expenses, monthBounds.start, monthBounds.end);
+    const cacheKey = `${req.user.id}:health:${month || 'current'}`;
 
-    const budgetAdherence = calculateBudgetAdherenceScore(monthExpenses, budgets);
-    const consistency = calculateConsistencyScore(monthExpenses);
-    const discretionaryBalance = calculateDiscretionaryScore(monthExpenses);
-    const trackingDiscipline = calculateTrackingScore(monthExpenses, monthBounds);
+    const payload = await insightsCache.getOrCompute(cacheKey, async () => {
+      const monthBounds = getMonthBounds(month);
 
-    const overall = round2(
-      budgetAdherence.score * 0.35 +
-      consistency.score * 0.25 +
-      discretionaryBalance.score * 0.2 +
-      trackingDiscipline.score * 0.2
-    );
+      const [monthExpenses, budgets] = await Promise.all([
+        ExpenseService.findByUserIdInRange(req.user.id, monthBounds.start, monthBounds.end),
+        BudgetService.findByUserId(req.user.id, monthBounds.month)
+      ]);
 
-    const totalSpent = monthExpenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
+      const budgetAdherence = calculateBudgetAdherenceScore(monthExpenses, budgets);
+      const consistency = calculateConsistencyScore(monthExpenses);
+      const discretionaryBalance = calculateDiscretionaryScore(monthExpenses);
+      const trackingDiscipline = calculateTrackingScore(monthExpenses, monthBounds);
 
-    res.json({
-      month: monthBounds.month,
-      score: overall,
-      grade: scoreToGrade(overall),
-      components: {
-        budgetAdherence,
-        consistency,
-        discretionaryBalance,
-        trackingDiscipline
-      },
-      monthlySnapshot: {
-        totalSpent: round2(totalSpent),
-        transactionCount: monthExpenses.length,
-        budgetCount: budgets.length
-      },
-      recommendations: recommendationsFromComponents({
-        budgetAdherence,
-        consistency,
-        discretionaryBalance,
-        trackingDiscipline
-      })
+      const overall = round2(
+        budgetAdherence.score * 0.35 +
+        consistency.score * 0.25 +
+        discretionaryBalance.score * 0.2 +
+        trackingDiscipline.score * 0.2
+      );
+
+      const totalSpent = monthExpenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
+
+      return {
+        month: monthBounds.month,
+        score: overall,
+        grade: scoreToGrade(overall),
+        components: {
+          budgetAdherence,
+          consistency,
+          discretionaryBalance,
+          trackingDiscipline
+        },
+        monthlySnapshot: {
+          totalSpent: round2(totalSpent),
+          transactionCount: monthExpenses.length,
+          budgetCount: budgets.length
+        },
+        recommendations: recommendationsFromComponents({
+          budgetAdherence,
+          consistency,
+          discretionaryBalance,
+          trackingDiscipline
+        })
+      };
     });
+
+    res.json(payload);
   } catch (e) {
     next(e);
   }
@@ -523,30 +305,50 @@ export async function getSpendingAnomalies(req, res, next) {
   try {
     const windowDays = Math.min(365, Math.max(7, Number(req.query.windowDays) || 90));
     const minAmount = Math.max(1, Number(req.query.minAmount) || 20);
+    const cacheKey = `${req.user.id}:anomalies:${windowDays}:${minAmount}`;
 
-    const end = new Date();
-    const start = new Date(end);
-    start.setUTCDate(end.getUTCDate() - (windowDays - 1));
-    start.setUTCHours(0, 0, 0, 0);
+    const payload = await insightsCache.getOrCompute(cacheKey, async () => {
+      const end = new Date();
+      const start = new Date(end);
+      start.setUTCDate(end.getUTCDate() - (windowDays - 1));
+      start.setUTCHours(0, 0, 0, 0);
 
-    const expenses = await ExpenseService.findByUserId(req.user.id);
-    const windowExpenses = filterByRange(expenses, start, end);
-    const anomalies = calculateAnomalies(windowExpenses, minAmount);
+      const windowExpenses = await ExpenseService.findByUserIdInRange(req.user.id, start, end);
+      const anomalies = calculateAnomalies(windowExpenses, minAmount);
 
-    res.json({
-      window: {
-        days: windowDays,
-        start: start.toISOString(),
-        end: end.toISOString()
-      },
-      thresholds: { minAmount },
-      stats: {
-        transactionsAnalyzed: windowExpenses.length,
-        anomaliesFound: anomalies.length
-      },
-      anomalies
+      return {
+        window: {
+          days: windowDays,
+          start: start.toISOString(),
+          end: end.toISOString()
+        },
+        thresholds: { minAmount },
+        stats: {
+          transactionsAnalyzed: windowExpenses.length,
+          anomaliesFound: anomalies.length
+        },
+        anomalies
+      };
     });
+
+    res.json(payload);
   } catch (e) {
     next(e);
   }
 }
+
+export const validateTimeframeQuery = [
+  query('timeframe').optional().isIn(['weekly', 'monthly']).withMessage('timeframe must be weekly or monthly'),
+  handleValidationErrors
+];
+
+export const validateHealthQuery = [
+  query('month').optional().matches(/^\d{4}-\d{2}$/).withMessage('month must be in YYYY-MM format'),
+  handleValidationErrors
+];
+
+export const validateAnomaliesQuery = [
+  query('windowDays').optional().isInt({ min: 7, max: 365 }).withMessage('windowDays must be between 7 and 365'),
+  query('minAmount').optional().isFloat({ min: 1 }).withMessage('minAmount must be at least 1'),
+  handleValidationErrors
+];

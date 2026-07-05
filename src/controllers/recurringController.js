@@ -1,7 +1,13 @@
 import { v4 as uuidv4 } from 'uuid';
-import { body, param } from 'express-validator';
+import { body, param, query } from 'express-validator';
 import { RecurringExpenseService, ExpenseService } from '../services/databaseService.js';
 import { handleValidationErrors } from '../middleware/security.js';
+import { EXPENSE_CATEGORIES, EXPENSE_MOODS, RECURRING_CADENCES } from '../shared/constants.js';
+import { parsePagination, parseSort, buildPageMeta } from '../shared/pagination.js';
+import { AuditLogService, AUDIT_ACTIONS } from '../services/auditLogService.js';
+import { insightsCache } from '../shared/ttlCache.js';
+
+const RECURRING_SORT_FIELDS = ['created_at', 'start_date', 'amount', 'category'];
 
 function toDateOnly(value) {
   const date = new Date(value);
@@ -91,12 +97,14 @@ export async function createRecurringExpense(req, res, next) {
 
 export async function listRecurringExpenses(req, res, next) {
   try {
-    const rows = await RecurringExpenseService.findByUserId(req.user.id);
-    const recurring = rows.map((row) => ({
+    const { limit, skip } = parsePagination(req.query);
+    const { sortBy, order } = parseSort(req.query, RECURRING_SORT_FIELDS, 'created_at', 'desc');
+    const rows = await RecurringExpenseService.findByUserId(req.user.id, { sortBy, order });
+    const page = rows.slice(skip, skip + limit).map((row) => ({
       ...normalizeRecurring(row),
       nextDueDate: getNextDueDate(row)
     }));
-    res.json({ recurring });
+    res.json({ recurring: page, ...buildPageMeta(rows.length, limit, skip) });
   } catch (e) {
     next(e);
   }
@@ -149,6 +157,15 @@ export async function deleteRecurringExpense(req, res, next) {
   try {
     const deleted = await RecurringExpenseService.delete(req.params.id, req.user.id);
     if (!deleted) return res.status(404).json({ error: 'Recurring expense not found' });
+
+    await AuditLogService.record({
+      userId: req.user.id,
+      action: AUDIT_ACTIONS.RECURRING_DELETE,
+      targetId: req.params.id,
+      requestId: req.requestId,
+      ipAddress: req.ip
+    });
+
     res.status(204).end();
   } catch (e) {
     next(e);
@@ -215,6 +232,10 @@ export async function processDueRecurringExpenses(req, res, next) {
       }
     }
 
+    if (totalCreated > 0) {
+      insightsCache.invalidateUser(req.user.id);
+    }
+
     res.json({
       processedRules: activeRecurring.length,
       totalCreated,
@@ -231,10 +252,10 @@ export const validateCreateRecurring = [
     .withMessage('amount must be between 0.01 and 999999.99')
     .toFloat(),
   body('category')
-    .isIn(['Food', 'Transport', 'Entertainment', 'Housing', 'Health', 'Shopping', 'Other'])
+    .isIn(EXPENSE_CATEGORIES)
     .withMessage('Invalid category'),
   body('cadence')
-    .isIn(['daily', 'weekly', 'monthly'])
+    .isIn(RECURRING_CADENCES)
     .withMessage('cadence must be daily, weekly, or monthly'),
   body('startDate')
     .isISO8601()
@@ -250,13 +271,21 @@ export const validateCreateRecurring = [
     .withMessage('description max length is 1000'),
   body('mood')
     .optional({ nullable: true })
-    .isIn(['happy', 'sad', 'stressed', 'excited', 'bored', 'anxious', 'calm', 'frustrated'])
+    .isIn(EXPENSE_MOODS)
     .withMessage('Invalid mood'),
   handleValidationErrors
 ];
 
 export const validateRecurringId = [
   param('id').isUUID().withMessage('id must be a valid UUID'),
+  handleValidationErrors
+];
+
+export const validateListRecurring = [
+  query('limit').optional().isInt({ min: 1, max: 100 }).withMessage('limit must be between 1 and 100'),
+  query('skip').optional().isInt({ min: 0 }).withMessage('skip must be a non-negative integer'),
+  query('sortBy').optional().isIn(RECURRING_SORT_FIELDS).withMessage(`sortBy must be one of: ${RECURRING_SORT_FIELDS.join(', ')}`),
+  query('order').optional().isIn(['asc', 'desc']).withMessage('order must be asc or desc'),
   handleValidationErrors
 ];
 
@@ -268,11 +297,11 @@ export const validateUpdateRecurring = [
     .toFloat(),
   body('category')
     .optional()
-    .isIn(['Food', 'Transport', 'Entertainment', 'Housing', 'Health', 'Shopping', 'Other'])
+    .isIn(EXPENSE_CATEGORIES)
     .withMessage('Invalid category'),
   body('cadence')
     .optional()
-    .isIn(['daily', 'weekly', 'monthly'])
+    .isIn(RECURRING_CADENCES)
     .withMessage('cadence must be daily, weekly, or monthly'),
   body('startDate')
     .optional()
@@ -294,7 +323,7 @@ export const validateUpdateRecurring = [
     .withMessage('description max length is 1000'),
   body('mood')
     .optional({ nullable: true })
-    .isIn(['happy', 'sad', 'stressed', 'excited', 'bored', 'anxious', 'calm', 'frustrated'])
+    .isIn(EXPENSE_MOODS)
     .withMessage('Invalid mood'),
   handleValidationErrors
 ];

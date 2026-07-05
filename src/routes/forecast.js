@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { simulateForecast } from '../controllers/forecastController.js';
+import { simulateForecast, validateForecast } from '../controllers/forecastController.js';
 
 const router = Router();
 
@@ -114,6 +114,6 @@ const router = Router();
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.post('/', authRequired, simulateForecast);
+router.post('/', authRequired, validateForecast, simulateForecast);
 
 export default router;

@@ -53,7 +53,7 @@ const router = Router();
  *                         example: 5
  *                 insight:
  *                   type: string
- *                   description: AI-generated insight about mood-spending correlation
+ *                   description: Templated insight naming the mood with the highest average spend (simple aggregation, not machine-generated)
  *                   example: You tend to spend more when you're stressed. Consider finding alternative ways to cope with this emotion.
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'

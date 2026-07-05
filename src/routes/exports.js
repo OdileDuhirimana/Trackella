@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { exportUserData } from '../controllers/exportsController.js';
+import { exportUserData, validateExportQuery } from '../controllers/exportsController.js';
 
 const router = Router();
 
@@ -27,6 +27,6 @@ const router = Router();
  *           enum: [json, csv]
  *           default: json
  */
-router.get('/me', authRequired, exportUserData);
+router.get('/me', authRequired, validateExportQuery, exportUserData);
 
 export default router;

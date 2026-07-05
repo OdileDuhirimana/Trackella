@@ -7,7 +7,10 @@ import {
   getAIInsights,
   getStory,
   getFinancialHealth,
-  getSpendingAnomalies
+  getSpendingAnomalies,
+  validateTimeframeQuery,
+  validateHealthQuery,
+  validateAnomaliesQuery
 } from '../controllers/insightsController.js';
 
 const router = Router();
@@ -78,7 +81,7 @@ const router = Router();
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/summary', authRequired, getAnalyticsSummary);
+router.get('/summary', authRequired, validateTimeframeQuery, getAnalyticsSummary);
 
 /**
  * @swagger
@@ -129,7 +132,7 @@ router.get('/summary', authRequired, getAnalyticsSummary);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/pie', authRequired, getAnalyticsPie);
+router.get('/pie', authRequired, validateTimeframeQuery, getAnalyticsPie);
 
 /**
  * @swagger
@@ -185,20 +188,20 @@ router.get('/pie', authRequired, getAnalyticsPie);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/line', authRequired, getAnalyticsLine);
+router.get('/line', authRequired, validateTimeframeQuery, getAnalyticsLine);
 
 /**
  * @swagger
  * /api/insights/ai:
  *   get:
- *     summary: Get AI-powered insights
- *     description: Get AI-generated financial insights and recommendations
+ *     summary: Get rule-based spending insights
+ *     description: Compares current vs. previous month spending against fixed thresholds (e.g. >15% change, >40% weekend share) to surface templated observations. Deterministic rule evaluation, not a machine-learning model.
  *     tags: [Analytics & Insights]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: AI insights retrieved successfully
+ *         description: Insights retrieved successfully
  *         content:
  *           application/json:
  *             schema:
@@ -261,7 +264,7 @@ router.get('/ai', authRequired, getAIInsights);
  *     security:
  *       - bearerAuth: []
  */
-router.get('/health', authRequired, getFinancialHealth);
+router.get('/health', authRequired, validateHealthQuery, getFinancialHealth);
 
 /**
  * @swagger
@@ -273,7 +276,7 @@ router.get('/health', authRequired, getFinancialHealth);
  *     security:
  *       - bearerAuth: []
  */
-router.get('/anomalies', authRequired, getSpendingAnomalies);
+router.get('/anomalies', authRequired, validateAnomaliesQuery, getSpendingAnomalies);
 
 /**
  * @swagger

@@ -1,6 +1,17 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { createExpense, getExpenses, getExpense, updateExpense, deleteExpense, getSummary } from '../controllers/expensesController.js';
+import {
+  createExpense,
+  getExpenses,
+  getExpense,
+  updateExpense,
+  deleteExpense,
+  getSummary,
+  validateCreateExpense,
+  validateUpdateExpense,
+  validateExpenseId,
+  validateListExpenses
+} from '../controllers/expensesController.js';
 
 const router = Router();
 
@@ -72,7 +83,7 @@ const router = Router();
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.post('/', authRequired, createExpense);
+router.post('/', authRequired, validateCreateExpense, createExpense);
 
 /**
  * @swagger
@@ -124,6 +135,20 @@ router.post('/', authRequired, createExpense);
  *           default: 0
  *         description: Number of expenses to skip
  *         example: 0
+ *       - in: query
+ *         name: sortBy
+ *         schema:
+ *           type: string
+ *           enum: [date, amount, category, created_at]
+ *           default: date
+ *         description: Field to sort by
+ *       - in: query
+ *         name: order
+ *         schema:
+ *           type: string
+ *           enum: [asc, desc]
+ *           default: desc
+ *         description: Sort direction
  *     responses:
  *       200:
  *         description: Expenses retrieved successfully
@@ -138,19 +163,22 @@ router.post('/', authRequired, createExpense);
  *                     $ref: '#/components/schemas/Expense'
  *                 total:
  *                   type: integer
- *                   description: Total number of expenses matching filters
+ *                   description: Total number of expenses matching filters (accurate COUNT, independent of page size)
  *                 limit:
  *                   type: integer
- *                   description: Number of expenses returned
+ *                   description: Number of expenses returned per page
  *                 skip:
  *                   type: integer
  *                   description: Number of expenses skipped
+ *                 hasMore:
+ *                   type: boolean
+ *                   description: Whether more results exist beyond this page
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/', authRequired, getExpenses);
+router.get('/', authRequired, validateListExpenses, getExpenses);
 
 /**
  * @swagger
@@ -233,7 +261,7 @@ router.get('/summary', authRequired, getSummary);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/:id', authRequired, getExpense);
+router.get('/:id', authRequired, validateExpenseId, getExpense);
 
 /**
  * @swagger
@@ -305,7 +333,7 @@ router.get('/:id', authRequired, getExpense);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.put('/:id', authRequired, updateExpense);
+router.put('/:id', authRequired, validateExpenseId, validateUpdateExpense, updateExpense);
 
 /**
  * @swagger
@@ -341,6 +369,6 @@ router.put('/:id', authRequired, updateExpense);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.delete('/:id', authRequired, deleteExpense);
+router.delete('/:id', authRequired, validateExpenseId, deleteExpense);
 
 export default router;

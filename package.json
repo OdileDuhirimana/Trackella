@@ -11,6 +11,9 @@
     "test:e2e": "node tests/smoke-test.js",
     "test:simple": "node tests/simple-test.js",
     "test:swagger": "node tests/swagger-access-test.js",
+    "migrate": "node src/migrations/runner.js up",
+    "migrate:down": "node src/migrations/runner.js down",
+    "migrate:status": "node src/migrations/runner.js status",
     "check:syntax": "node --check src/app.js && node --check src/controllers/insightsController.js && node --check src/controllers/goalsController.js && node --check src/controllers/recurringController.js && node --check src/controllers/exportsController.js"
   },
   "engines": {
@@ -30,6 +33,7 @@
     "sanitize-html": "^2.11.0",
     "swagger-jsdoc": "^6.2.8",
     "swagger-ui-express": "^5.0.0",
+    "umzug": "^3.8.3",
     "uuid": "^9.0.1",
     "xss": "^1.0.14"
   },

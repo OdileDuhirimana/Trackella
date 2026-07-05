@@ -283,12 +283,12 @@ async function run() {
       if (!Array.isArray(data.data)) throw new Error('Invalid analytics line payload');
     });
 
-    // Test 17: AI Insights
-    test('AI Insights', async () => {
+    // Test 17: Rule-Based Insights
+    test('Rule-Based Insights', async () => {
       const auth = { Authorization: `Bearer ${global.testUser.token}` };
       const r = await fetch(base + '/api/insights/ai', { headers: auth });
       const data = await r.json();
-      if (!r.ok) throw new Error('AI insights failed: ' + JSON.stringify(data));
+      if (!r.ok) throw new Error('Rule-based insights failed: ' + JSON.stringify(data));
     });
 
     // Test 18: Story Insights
@@ -342,13 +342,13 @@ async function run() {
       if (!r.ok) throw new Error('Forecast failed: ' + JSON.stringify(data));
     });
 
-    // Test 24: AI Chat
-    test('AI Chat', async () => {
+    // Test 24: Financial Assistant Chat
+    test('Financial Assistant Chat', async () => {
       const auth = { Authorization: `Bearer ${global.testUser.token}`, 'content-type': 'application/json' };
       const r = await fetch(base + '/api/chat', { method: 'POST', headers: auth, body: JSON.stringify({ query: 'What is my biggest spending category this month?' }) });
       const data = await r.json();
       if (!r.ok) throw new Error('Chat failed: ' + JSON.stringify(data));
-      if (!data.answer) throw new Error('No answer from AI chat');
+      if (!data.answer) throw new Error('No answer from financial assistant');
     });
 
     // Test 25: Chat Sessions Lifecycle

@@ -11,7 +11,7 @@ const options = {
     info: {
       title: 'Trackella API',
       version: '1.0.0',
-      description: 'A comprehensive personal finance management API with AI-powered insights, budget tracking, and expense management.',
+      description: 'A comprehensive personal finance management API with rule-based financial insights, budget tracking, and expense management. The "financial assistant" chat feature uses deterministic keyword matching against your own data, not a machine-learned or generative model — see docs/ARCHITECTURE.md for details.',
       contact: {
         name: 'Trackella Support',
         email: 'support@trackella.com',

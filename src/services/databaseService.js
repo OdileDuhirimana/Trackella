@@ -2,13 +2,18 @@ import { pool } from '../config/database.js';
 
 // User operations
 export const UserService = {
+  // `role` defaults to 'user' and is never taken from arbitrary client input
+  // at the signup call site (authController.signup does not accept or pass
+  // a role field) — the only code path that can create a user with
+  // role='admin' is the operator-run scripts/promoteToAdmin.js script
+  // updating an existing row, never account creation itself.
   async create(userData) {
-    const { id, email, username, passwordHash, xp = 0, level = 1 } = userData;
-    const [result] = await pool.execute(
-      'INSERT INTO users (id, email, username, password_hash, xp, level) VALUES (?, ?, ?, ?, ?, ?)',
-      [id, email, username, passwordHash, xp, level]
+    const { id, email, username, passwordHash, xp = 0, level = 1, role = 'user' } = userData;
+    await pool.execute(
+      'INSERT INTO users (id, email, username, password_hash, xp, level, role) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, email, username, passwordHash, xp, level, role]
     );
-    return { id, email, username, xp, level };
+    return { id, email, username, xp, level, role };
   },
 
   async findByEmail(email) {
@@ -45,34 +50,104 @@ export const ExpenseService = {
     return { id, userId, amount, category, description, date, mood };
   },
 
-  async findByUserId(userId, options = {}) {
-    let query = 'SELECT * FROM expenses WHERE user_id = ?';
+  // Builds the shared WHERE clause for findByUserId/count so the two stay in
+  // sync by construction rather than by convention (the double-query bug this
+  // fixed happened precisely because the filtered-count and filtered-list
+  // queries were written independently and could drift).
+  _buildFilterClause(userId, options = {}) {
+    let clause = 'WHERE user_id = ?';
     const params = [userId];
-    
+
     if (options.month && options.year) {
-      query += ' AND DATE_FORMAT(date, "%Y-%m") = ?';
+      clause += ' AND DATE_FORMAT(date, "%Y-%m") = ?';
       params.push(`${options.year}-${String(options.month).padStart(2, '0')}`);
     }
-    
+
+    if (options.category) {
+      clause += ' AND category = ?';
+      params.push(options.category);
+    }
+
+    return { clause, params };
+  },
+
+  async findByUserId(userId, options = {}) {
+    const { clause, params } = this._buildFilterClause(userId, options);
+
+    const allowedSortColumns = ['date', 'amount', 'category', 'created_at'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'date';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+
+    let query = `SELECT * FROM expenses ${clause} ORDER BY ${sortBy} ${order}`;
+
+    const limit = Number(options.limit);
+    if (Number.isInteger(limit) && limit > 0) {
+      query += ` LIMIT ${limit}`;
+
+      const skip = Number(options.skip);
+      if (Number.isInteger(skip) && skip > 0) {
+        query += ` OFFSET ${skip}`;
+      }
+    }
+
+    const [rows] = await pool.query(query, params);
+    return rows;
+  },
+
+  // Real COUNT(*) against the same filters as findByUserId, used for
+  // pagination totals. Replaces the previous approach in
+  // expensesController.getExpenses(), which issued a second full
+  // findByUserId() call with no LIMIT just to read `.length` off the
+  // returned array — i.e. it fetched every matching row from the database on
+  // every single page request merely to count them.
+  async count(userId, options = {}) {
+    const { clause, params } = this._buildFilterClause(userId, options);
+    const [rows] = await pool.query(`SELECT COUNT(*) as count FROM expenses ${clause}`, params);
+    return Number(rows[0]?.count || 0);
+  },
+
+  // Fetches expenses within an inclusive [start, end] date range for a user,
+  // optionally filtered by category, using a real SQL BETWEEN clause instead
+  // of "fetch everything, filter in JavaScript." This backs
+  // insightsController's analytics/financial-health/anomaly endpoints, which
+  // previously called `findByUserId(userId)` with no filters at all — loading
+  // a user's *entire* expense history into Node memory on every request to
+  // insights/summary, insights/pie, insights/health, and insights/anomalies,
+  // then filtering/aggregating with array methods. That pattern gets
+  // progressively slower (and more memory-hungry) as a user's expense count
+  // grows into the thousands, while this query lets MySQL use the existing
+  // idx_user_date index to do the filtering.
+  async findByUserIdInRange(userId, start, end, options = {}) {
+    let query = 'SELECT * FROM expenses WHERE user_id = ? AND date BETWEEN ? AND ?';
+    const params = [userId, start, end];
+
     if (options.category) {
       query += ' AND category = ?';
       params.push(options.category);
     }
-    
+
     query += ' ORDER BY date DESC';
-    
-    const limit = Number(options.limit);
-    if (Number.isInteger(limit) && limit > 0) {
-      query += ` LIMIT ${limit}`;
-    }
-    
-    const skip = Number(options.skip);
-    if (Number.isInteger(skip) && skip > 0) {
-      query += ` OFFSET ${skip}`;
-    }
-    
     const [rows] = await pool.query(query, params);
     return rows;
+  },
+
+  // Aggregate spend-by-category within a date range, computed in SQL via
+  // GROUP BY rather than reduced over an in-memory array — used by
+  // insights/summary and insights/pie, which only ever need the aggregate,
+  // never the individual rows.
+  async getCategoryTotalsInRange(userId, start, end) {
+    const [rows] = await pool.query(
+      `SELECT category, SUM(amount) as total, COUNT(*) as count
+       FROM expenses
+       WHERE user_id = ? AND date BETWEEN ? AND ?
+       GROUP BY category`,
+      [userId, start, end]
+    );
+    return rows.map((row) => ({
+      category: row.category,
+      total: parseFloat(row.total),
+      count: Number(row.count)
+    }));
   },
 
   async findById(id, userId) {
@@ -136,43 +211,37 @@ export const BudgetService = {
     return { id, userId, category, limit, month };
   },
 
-  async findByUserId(userId, month = null) {
+  // `options.sortBy`/`options.order` are pushed into the SQL ORDER BY clause
+  // rather than sorted in memory by the caller (the previous approach in
+  // budgetsController.getBudgets), following the same allow-listed-column
+  // pattern as ExpenseService.findByUserId. `month` stays a positional
+  // second argument (not folded into `options`) to avoid a breaking change
+  // for the several existing call sites that pass it directly.
+  async findByUserId(userId, month = null, options = {}) {
     let query = 'SELECT * FROM budgets WHERE user_id = ?';
     const params = [userId];
-    
+
     if (month) {
       query += ' AND month = ?';
       params.push(month);
     }
-    
-    query += ' ORDER BY created_at DESC';
-    
+
+    const allowedSortColumns = ['created_at', 'month', 'category', 'limit_amount'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'created_at';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+    query += ` ORDER BY ${sortBy} ${order}`;
+
     const [rows] = await pool.execute(query, params);
     return rows;
-  },
-
-  async getStatus(userId, month) {
-    const budgets = await this.findByUserId(userId, month);
-    const expenses = await ExpenseService.findByUserId(userId, { month: month.split('-')[1], year: month.split('-')[0] });
-    
-    return budgets.map(budget => {
-      const categoryExpenses = expenses.filter(e => e.category === budget.category);
-      const spent = categoryExpenses.reduce((sum, e) => sum + parseFloat(e.amount), 0);
-      const percentage = (spent / budget.limit_amount) * 100;
-      
-      let alert = null;
-      if (percentage >= 100) alert = 'exceeded';
-      else if (percentage >= 80) alert = 'warning';
-      
-      return {
-        budget,
-        spent,
-        remaining: budget.limit_amount - spent,
-        percentage: Math.round(percentage * 100) / 100,
-        alert
-      };
-    });
   }
+
+  // NOTE: a `getStatus()` method previously lived here, duplicating the
+  // percentage/alert-band logic that also existed (with different band
+  // definitions) in Budget.calculateStatus() and
+  // AIChatService.calculateBudgetAnalytics(). It has been removed in favor of
+  // the single canonical implementation in src/shared/budgetStatus.js,
+  // consumed directly by budgetsController.getBudgetStatus(). See that
+  // module's header comment for the full history of the duplication.
 };
 
 // Token operations
@@ -217,6 +286,21 @@ export const AchievementService = {
     return { id, userId, badge, description };
   },
 
+  // Batch insert for the achievement-check flow (gamifyController.js), which
+  // previously issued one INSERT per newly-earned badge sequentially. A
+  // single multi-row INSERT is both fewer round-trips and atomic per call —
+  // either all newly-earned badges in this check are recorded or none are,
+  // rather than a partial set surviving a mid-loop failure.
+  async createMany(achievements) {
+    if (!achievements.length) return [];
+    const values = achievements.map(({ id, userId, badge, description }) => [id, userId, badge, description]);
+    await pool.query(
+      'INSERT INTO achievements (id, user_id, badge, description) VALUES ?',
+      [values]
+    );
+    return achievements;
+  },
+
   async findByUserId(userId) {
     const [rows] = await pool.execute(
       'SELECT * FROM achievements WHERE user_id = ? ORDER BY earned_at DESC',
@@ -245,9 +329,13 @@ export const NotificationService = {
     return { id, userId, type, title, message, data };
   },
 
-  async findByUserId(userId) {
-    const [rows] = await pool.execute(
-      'SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC',
+  async findByUserId(userId, options = {}) {
+    const allowedSortColumns = ['created_at', 'read_status', 'type'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'created_at';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+
+    const [rows] = await pool.query(
+      `SELECT * FROM notifications WHERE user_id = ? ORDER BY ${sortBy} ${order}`,
       [userId]
     );
     return rows.map(row => ({
@@ -286,9 +374,13 @@ export const ChatService = {
     return { id, userId, title };
   },
 
-  async findSessionsByUserId(userId) {
-    const [rows] = await pool.execute(
-      'SELECT * FROM chat_sessions WHERE user_id = ? ORDER BY created_at DESC',
+  async findSessionsByUserId(userId, options = {}) {
+    const allowedSortColumns = ['created_at', 'updated_at', 'title', 'status'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'created_at';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+
+    const [rows] = await pool.query(
+      `SELECT * FROM chat_sessions WHERE user_id = ? ORDER BY ${sortBy} ${order}`,
       [userId]
     );
     return rows;
@@ -371,9 +463,12 @@ export const SavingsGoalService = {
       params.push(options.status);
     }
 
-    query += ' ORDER BY updated_at DESC';
+    const allowedSortColumns = ['updated_at', 'created_at', 'target_date', 'target_amount', 'current_amount', 'title'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'updated_at';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+    query += ` ORDER BY ${sortBy} ${order}`;
 
-    const [rows] = await pool.execute(query, params);
+    const [rows] = await pool.query(query, params);
     return rows;
   },
 
@@ -494,8 +589,12 @@ export const RecurringExpenseService = {
       query += ' AND is_active = TRUE';
     }
 
-    query += ' ORDER BY created_at DESC';
-    const [rows] = await pool.execute(query, params);
+    const allowedSortColumns = ['created_at', 'start_date', 'amount', 'category'];
+    const sortBy = allowedSortColumns.includes(options.sortBy) ? options.sortBy : 'created_at';
+    const order = options.order === 'ASC' ? 'ASC' : 'DESC';
+    query += ` ORDER BY ${sortBy} ${order}`;
+
+    const [rows] = await pool.query(query, params);
     return rows;
   },
 

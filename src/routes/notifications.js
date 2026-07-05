@@ -1,6 +1,12 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { getNotifications, markNotificationRead, checkBudgetAlerts } from '../controllers/notificationsController.js';
+import {
+  getNotifications,
+  markNotificationRead,
+  checkBudgetAlerts,
+  validateNotificationId,
+  validateListNotifications
+} from '../controllers/notificationsController.js';
 
 const router = Router();
 
@@ -20,6 +26,22 @@ const router = Router();
  *     tags: [Notifications]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *           default: 50
+ *         description: Number of notifications to return
+ *       - in: query
+ *         name: skip
+ *         schema:
+ *           type: integer
+ *           minimum: 0
+ *           default: 0
+ *         description: Number of notifications to skip
  *     responses:
  *       200:
  *         description: Notifications retrieved successfully
@@ -32,12 +54,20 @@ const router = Router();
  *                   type: array
  *                   items:
  *                     $ref: '#/components/schemas/Notification'
+ *                 total:
+ *                   type: integer
+ *                 limit:
+ *                   type: integer
+ *                 skip:
+ *                   type: integer
+ *                 hasMore:
+ *                   type: boolean
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/', authRequired, getNotifications);
+router.get('/', authRequired, validateListNotifications, getNotifications);
 
 /**
  * @swagger
@@ -73,7 +103,7 @@ router.get('/', authRequired, getNotifications);
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.put('/:id/read', authRequired, markNotificationRead);
+router.put('/:id/read', authRequired, validateNotificationId, markNotificationRead);
 
 /**
  * @swagger

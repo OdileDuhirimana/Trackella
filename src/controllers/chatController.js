@@ -1,6 +1,5 @@
-import { AIChatService } from '../services/aiChatService.js';
+import { FinancialAssistantService } from '../services/financialAssistantService.js';
 import { body } from 'express-validator';
-import { handleValidationErrors } from '../middleware/security.js';
 
 export const validateChatQuery = [
   body('query')
@@ -14,9 +13,11 @@ export const validateChatQuery = [
 export async function chatPost(req, res, next) {
   try {
     const { query } = req.body;
-    
-    // Get comprehensive user context and generate AI response
-    const response = await AIChatService.generateResponse(req.user.id, query);
+
+    // Get comprehensive user context and generate a rule-based response.
+    // This is deterministic keyword matching, not an LLM call — see
+    // FinancialAssistantService's class-level comment for details.
+    const response = await FinancialAssistantService.generateResponse(req.user.id, query);
     
     res.json({
       answer: response.message || response.error || 'I understand your question. Let me help you with that.',

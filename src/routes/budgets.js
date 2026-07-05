@@ -1,6 +1,13 @@
 import { Router } from 'express';
 import { authRequired } from '../middleware/auth.js';
-import { createBudget, getBudgets, getBudgetStatus, predictBudget } from '../controllers/budgetsController.js';
+import {
+  createBudget,
+  getBudgets,
+  getBudgetStatus,
+  predictBudget,
+  validateCreateBudget,
+  validateListBudgets
+} from '../controllers/budgetsController.js';
 
 const router = Router();
 
@@ -65,17 +72,34 @@ const router = Router();
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.post('/', authRequired, createBudget);
+router.post('/', authRequired, validateCreateBudget, createBudget);
 
 /**
  * @swagger
  * /api/budgets:
  *   get:
  *     summary: Get user budgets
- *     description: Retrieve all budgets for the authenticated user
+ *     description: Retrieve budgets for the authenticated user, paginated and sortable
  *     tags: [Budgets]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+ *         description: Number of budgets to return
+ *       - in: query
+ *         name: skip
+ *         schema: { type: integer, minimum: 0, default: 0 }
+ *         description: Number of budgets to skip
+ *       - in: query
+ *         name: sortBy
+ *         schema: { type: string, enum: [created_at, month, category, limit_amount], default: created_at }
+ *         description: Field to sort by
+ *       - in: query
+ *         name: order
+ *         schema: { type: string, enum: [asc, desc], default: desc }
+ *         description: Sort direction
  *     responses:
  *       200:
  *         description: Budgets retrieved successfully
@@ -88,12 +112,16 @@ router.post('/', authRequired, createBudget);
  *                   type: array
  *                   items:
  *                     $ref: '#/components/schemas/Budget'
+ *                 total: { type: integer }
+ *                 limit: { type: integer }
+ *                 skip: { type: integer }
+ *                 hasMore: { type: boolean }
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'
  *       429:
  *         $ref: '#/components/responses/RateLimitError'
  */
-router.get('/', authRequired, getBudgets);
+router.get('/', authRequired, validateListBudgets, getBudgets);
 
 /**
  * @swagger
@@ -154,14 +182,14 @@ router.get('/status', authRequired, getBudgetStatus);
  * @swagger
  * /api/budgets/predict:
  *   get:
- *     summary: Get AI budget prediction
- *     description: Get AI-powered budget suggestions based on spending history
+ *     summary: Get a budget suggestion
+ *     description: Suggests a budget limit using a 3-month moving average of spending, adjusted for a simple month-over-month trend. This is a deterministic statistical calculation, not a machine-learning prediction.
  *     tags: [Budgets]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Budget prediction retrieved successfully
+ *         description: Budget suggestion retrieved successfully
  *         content:
  *           application/json:
  *             schema:
@@ -170,12 +198,12 @@ router.get('/status', authRequired, getBudgetStatus);
  *                 suggestedBudget:
  *                   type: number
  *                   format: float
- *                   description: AI-suggested budget amount
+ *                   description: Suggested budget amount (3-month average with trend adjustment)
  *                   example: 450.00
  *                 basis:
  *                   type: string
- *                   enum: [no-data, avg-3-months, trend-adjusted]
- *                   description: Basis for the prediction
+ *                   enum: [no-data, avg-3-months]
+ *                   description: Basis for the suggestion (avg-3-months always includes the trend adjustment described above)
  *                   example: avg-3-months
  *                 monthsConsidered:
  *                   type: integer

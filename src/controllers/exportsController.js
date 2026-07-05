@@ -1,3 +1,4 @@
+import { query } from 'express-validator';
 import {
   UserService,
   ExpenseService,
@@ -7,6 +8,8 @@ import {
   NotificationService,
   RecurringExpenseService
 } from '../services/databaseService.js';
+import { handleValidationErrors } from '../middleware/security.js';
+import { AuditLogService, AUDIT_ACTIONS } from '../services/auditLogService.js';
 
 function escapeCsv(value) {
   if (value === null || value === undefined) return '';
@@ -34,10 +37,6 @@ function normalizeNumber(value) {
 export async function exportUserData(req, res, next) {
   try {
     const format = (req.query.format || 'json').toLowerCase();
-    if (!['json', 'csv'].includes(format)) {
-      return res.status(400).json({ error: 'format must be json or csv' });
-    }
-
     const userId = req.user.id;
     const [user, expenses, budgets, goals, achievements, notifications, recurring] = await Promise.all([
       UserService.findById(userId),
@@ -76,6 +75,14 @@ export async function exportUserData(req, res, next) {
       recurring
     };
 
+    await AuditLogService.record({
+      userId,
+      action: AUDIT_ACTIONS.DATA_EXPORT,
+      metadata: { format },
+      requestId: req.requestId,
+      ipAddress: req.ip
+    });
+
     if (format === 'json') {
       return res.json(payload);
     }
@@ -98,3 +105,11 @@ export async function exportUserData(req, res, next) {
     return next(e);
   }
 }
+
+export const validateExportQuery = [
+  query('format')
+    .optional()
+    .isIn(['json', 'csv'])
+    .withMessage('format must be json or csv'),
+  handleValidationErrors
+];
